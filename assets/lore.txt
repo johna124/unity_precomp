@@ -1,0 +1,117 @@
+================================================================================
+ ITHILDIN v2.1 - The Runic UnityFS Stream Precompressor & Reconstructor
+================================================================================
+
+  "Speak, friend, and enter." — Carved upon the West-gate of Moria.
+
+  In the deep archives of game engines, UnityFS containers stand like silent
+  stone doors sealed with fast LZ4 runes. Ithildin reads the starlight headers,
+  awakens the 32 MB Watcher in the Water (RingReader / RingWriter), strips away
+  the LZ4/LZ4HC seals so heavy external forges (srep, lolz, zstd, lzma2) can
+  crush the raw stone, and remembers the exact runic frequency (`learned_hc_level`)
+  to reseal every gate bit-for-bit without leaving a single scratch.
+
+
+1. THE LORE & ARCHITECTURE
+--------------------------
+  * The Starlight Runes (UnityFS Scanner & LZ4 Prober):
+    Scans containers (`.unity3d`, `.bundle`, `.assets`, `.pak`, `.zip`) for
+    `UnityFS` sigils, parsing both inline and end-of-bundle directory tables
+    (`0x80`). Expands LZ4 (`codec == 2`) and LZ4HC (`codec == 3`) blocks into raw
+    streams, while passing LZMA (`codec == 1`) and raw blocks untouched.
+
+  * The Memory of Durin (`learned_hc_level` Caching):
+    During `pre`, worker threads (`-j N`) probe `LZ4_default`, `LZ4_HC` levels
+    `1..12`, and `LZ4_fast` in parallel. Once a door's exact runic pitch is
+    discovered, Ithildin caches the HC level per bundle so subsequent blocks
+    lock into place on the very first strike.
+
+  * Shattering the Mirrors (`dedup_fast.inc` & Cross-Bundle Cache):
+    Verified by 64-bit FNV-1a hashes and byte-exact checks, duplicate blocks are
+    collapsed both within `.pre` archives and across sequential bundles in
+    streaming pipes (`64 MB` sliding cache), skipping redundant HC searches.
+
+  * The Endless River (`PRES` Zero-Temp Pipe Streaming):
+    Using `<stdin>` and `<stdout>` (`- -`) backed by a bounded `32 MB` `PipeQueue`,
+    data flows directly into FreeArc and downstream compressors without touching
+    temporary disk files, while preserving full CRC32 verification.
+
+  * The Eye of Ithildin (`scan`, `-sig` & XOR Fogbreaker):
+    Inspects containers in milliseconds without decompressing payloads to reveal
+    exact Unity engine versions (`5.x` through `Unity 6`), block codecs, custom
+    7-byte signatures (`-sig`), and single-byte XOR header keys (`0x01..0xFF`),
+    recommending the matching `liblz4` relic automatically.
+
+  * Ancestral Relics (`-dll` & Self-Remembering Metadata):
+    Loads external `liblz4` DLLs (`v1.8.0`, `v1.8.3`, `v1.9.4`) dynamically at
+    runtime alongside the built-in `LZ4 1.10.0` engine. The chosen DLL name is
+    etched into `.pre` (`LZ4D`) and `PRES` (`SCHUNK_DLL`) metadata so `rec`
+    summons it back automatically.
+
+  * The Watcher in the Water (`RingReader` & `RingWriter` 32 MB Ring):
+    Guarding the threshold between memory and disk lies a 32 MB ring buffer
+    and async I/O pipeline that coalesces contiguous reads and writes into
+    large sequential waves, keeping peak RAM around ~58 MB even on multi-GB vaults.
+
+  * Forged for All Ages (Cross-Architecture):
+    Compiled statically in pure C for both modern **Windows x64** (`win64.exe`)
+    and ancient **Windows XP 32-bit** relics (`xp32.exe`, `_WIN32_WINNT 0x0501`).
+
+
+2. USAGE & RUNIC COMMANDS
+-------------------------
+  Syntax:
+    ithildin <pre|rec|scan> <input|-> [output|-] [-dll file.dll] [-sig val] [-j N] [-ssd]
+
+  Commands:
+    pre         Reveal the runes: expand UnityFS LZ4/LZ4HC blocks (file or stdout)
+    rec         Reseal the gate: restore exact original UnityFS bit-for-bit
+    scan        Inspect Unity engine version(s), codecs, XOR/custom sig & suggest DLL
+
+  Options:
+    <input>     Input file path, or `-` to read from stdin (pipe)
+    <output>    Output file path, or `-` to write to stdout (pipe)
+    -dll <file> Load external liblz4 DLL (default: Internal 1.10.0; saved in .pre)
+    -sig <val>  Custom 7-byte bundle signature (text or hex:11223344556677)
+    -j <N>      Number of dwarven smiths / worker threads (default: all CPU cores)
+    -ssd        Fast SSD/NVMe write mode
+
+
+3. EXAMPLES
+-----------
+  # Inspect a bundle or archive to detect Unity version & recommended DLL:
+  ithildin_win64.exe scan data.unity3d
+
+  # Expand UnityFS bundles using 4 worker threads:
+  ithildin_win64.exe pre data.unity3d data.pre -j 4
+
+  # Expand an older Unity title using its matching external liblz4 DLL:
+  ithildin_win64.exe pre legacy.unity3d legacy.pre -dll liblz4_v1.8.0.dll -j 4
+
+  # Reseal the bundle bit-for-bit (auto-loads external DLL from .pre metadata):
+  ithildin_win64.exe rec legacy.pre legacy_restored.unity3d -j 4
+
+  # Zero-temp-file streaming via pipes:
+  ithildin_win64.exe pre - - -j 4 < data.unity3d > data.pres
+  ithildin_win64.exe rec - - -j 4 < data.pre > data_restored.unity3d/bundle
+
+
+4. FREEARC INTEGRATION (arc.ini)
+--------------------------------
+  Add the following section to your `arc.ini` for zero-temp-file streaming:
+
+    [External compressor:unity]
+    header    = 0
+    packcmd   = ithildin_win64.exe pre - - -j 4 <stdin> <stdout>
+    unpackcmd = ithildin_win64.exe rec - - -j 4 <stdin> <stdout>
+
+  Example FreeArc command chaining Ithildin with SREP and LOLZ:
+    Arc.exe a -munity+srep+lolz archive.arc data.unity3d
+
+
+5. SEE ALSO
+-----------
+  * TECHNICAL.md  : Binary specification of the `.pre` & `PRES` formats.
+  * CHANGELOG.txt : Chronicle of versions (v2.0 -> v2.1+).
+================================================================================
+

@@ -1,0 +1,163 @@
+================================================================================
+ CHANGELOG - ITHILDIN / UNITY PRECOMP (unity_engine)
+================================================================================
+
+[v2.1] - 2026-12-05
+--------------------------------------------------------------------------------
+1. ADDED
+  * Multi-Platform Native & Static Linux (`musl`) Support + Unified `Makefile`:
+    - Added native static Linux x64 and x86 (`musl`) compilation targets
+      via `src/win32_posix_shim.h` alongside Windows x64 and Windows XP SP3
+      (32-bit) builds:
+      * `build/win64/unity_precomp_win64.exe`
+      * `build/winxp32/unity_precomp_xp32.exe`
+      * `build/linux64/unity_precomp_linux64`
+      * `build/linux32/unity_precomp_linux32`
+    - Renamed core engine source from `unity_windows.c` to `unity_engine.c`
+      to reflect cross-platform architecture.
+    - Added unified `Makefile` with strict `musl`/MinGW compiler flags,
+      `__USE_MINGW_ANSI_STDIO` formatting compatibility for Windows XP, and
+      automated/verified cross-toolchain fetching.
+
+  * Chunked Pipe Streaming (`PRES`) & Decoupled Async `PipeQueue` (`<stdin>`/`<stdout>`):
+    - Added native streaming mode (`-` or `\\.\pipe\...`) using a chunked
+      `PRES` (`0x50524553`) wire format (`SCHUNK_GAP`, `SCHUNK_BUNDLE`,
+      `SCHUNK_DLL`, `SCHUNK_END`) with end-to-end IEEE 802.3 CRC32 verification
+      and stderr-routed telemetry so stdout remains 100% binary-clean.
+    - Added decoupled background reader/writer ring threads (`PipeQueue` in
+      `pipe_queue.inc`) and explicit handle flushing/closing on exit, eliminating
+      synchronous Named Pipe deadlocks in FreeArc 0.67 (`<stdin> <stdout>`) with
+      zero temporary disk files.
+
+  * Dynamic External `liblz4` Library Loading (`-dll <file.dll|file.so>`) & Auto-Metadata:
+    - Added `-dll` (`lz4_loader.inc`) to dynamically load external `liblz4`
+      shared libraries (`.dll` on Windows, `.so` on Linux; e.g., v1.8.0,
+      v1.8.3, v1.9.4) at runtime alongside the built-in LZ4 1.10.0 engine
+      (`LZ4: Internal 1.10.0` / `External (<lib>)`).
+    - Embedded the external library filename into `.pre` (`LZ4D` footer) and
+      `PRES` (`SCHUNK_DLL`) metadata so `rec` loads the matching library
+      automatically.
+
+  * Fast Unity Engine Version Scanner, Custom Signatures (`-sig`) & XOR Probe:
+    - Added `scan <file>` (`unity_scan.inc`) to inspect `UnityFS` headers and
+      compressed block tables without decompressing payloads, reporting exact
+      Unity versions (`5.x` through `Unity 6`), codecs, and recommended DLLs.
+    - Added `-sig <text|hex:...>` for custom 7-byte bundle signatures and
+      automatic custom-signature + 1-byte XOR header key (`0x01..0xFF`)
+      detection inside `scan`.
+
+  * Streaming 32 MB Sliding-Window `RingReader` (8 MB Sequential Bursts):
+    - Replaced `CreateFileMapping` / `MapViewOfFile` input views in `pre` and
+      `rec` with a dedicated `RingReader` using `FILE_FLAG_SEQUENTIAL_SCAN` and
+      8 MB (`RING_BATCH`) `ReadFile` transfers inside a 32 MB (`RING_CAP`) window,
+      eliminating 4 KB page-fault overhead under Wine/low-RAM systems.
+
+  * 32 MB Circular Ring Buffer + Dedicated Disk Writer Thread (`RingWriter`):
+    - Replaced per-block `SetFilePointerEx` + `WriteFile` calls with an
+      XP-compatible 32 MB ring buffer (`CRITICAL_SECTION` + Win32 semaphores)
+      and a dedicated background writer thread coalescing contiguous output
+      segments into sequential bursts up to 8 MB (`RING_BATCH`).
+
+  * Built-In End-to-End CRC32 Integrity Verification (`PreHeader::orig_crc32`):
+    - Added a 256-entry IEEE 802.3 CRC32 engine computing the exact checksum of
+      the original container during `pre` and verifying the restored stream
+      byte-for-byte during `rec` (`CRC32 : XXXXXXXX (OK - 100% verified)`).
+
+  * Support for End-of-Bundle `UnityFS` Directory Tables (`archiveFlags & 0x80`):
+    - Correctly resolves metadata offsets (`off + b_sz - m_c`) and payload
+      start offsets when `archiveFlags & 0x80` is set in modern Unity builds.
+
+2. FIXED & IMPROVED
+  * POSIX Compatibility Layer Audit (`src/win32_posix_shim.h`):
+    - Fixed misplaced `#endif` include guard that exposed `_O_BINARY`,
+      `_fileno`, `_setmode`, `FlushFileBuffers`, and `SetFilePointer` to
+      multiple-definition errors across translation units.
+    - Fixed `GetStdHandle` memory leak and double-free hazard by returning
+      static system handle descriptors instead of heap-allocated objects.
+    - Added partial-read/write loop handling and 64-bit `ssize_t` bounds
+      checks in `ReadFile` and `WriteFile` to prevent silent `DWORD` truncation
+      on pipes and large files.
+    - Replaced deprecated `usleep()` in `Sleep()` with `nanosleep()` to support
+      delays exceeding 1000 ms without `EINVAL` failures.
+    - Fixed 32-bit sign-extension corruption in `SetFilePointer` when combining
+      `lDistanceToMove` (with bit 31 set) and `lpDistanceToMoveHigh`.
+    - Switched `WaitForSingleObject` timed waits from `CLOCK_REALTIME` to
+      `CLOCK_MONOTONIC` to prevent timeout hangs on system clock adjustments,
+      and synchronized thread handle state transitions.
+
+  * Engine Stability, Streaming & Memory Safety (`src/unity_engine.c`):
+    - Fixed heap-buffer-overflow out-of-bounds reads during `UnityFS`
+      null-terminated header string parsing in `run_pre_stream` and
+      `prism_unity_entry`.
+    - Resolved global vs. local GID collision in `fast_hint_insert` during
+      streaming mode (`process_and_emit_stream_bundle`) that could cause
+      cross-bundle block cache mismatches or double-frees.
+    - Added strict bounds validation on stream/header fields (`blk_cnt`,
+      `bundle_count`, `payload_rel`, and `dedup_ref`) to prevent out-of-bounds
+      array writes and integer overflows on corrupted `.pre` / `.pres` inputs.
+    - Fixed worker OOM deadlocks and silent data corruption by propagating
+      allocation failures cleanly, freeing partial worker buffers, and halting
+      output emission on `NULL` block buffers.
+    - Replaced raw unchecked `WriteFile` header/table dumps with exact
+      chunked stream writes and added I/O error verification on `RingWriter_Close`.
+
+  * Scanner & Bounds Hardening (`src/unity_scan.inc`):
+    - Fixed unsigned 64-bit integer wrap-around overflows in bundle and
+      metadata offset calculations (`off + b_sz`, `meta_off + m_c`) on
+      malformed files.
+    - Added signed integer bounds checks and upper allocation caps before
+      passing `uint32_t` `m_c` / `m_u` sizes to `pLZ4_decompress_safe` and
+      `malloc()`, preventing signed overflow UB and OOM DoS attacks.
+    - Fixed `size_t` underflow in `scan_pos += chunk_len - 16` when
+      `chunk_len <= 16`.
+    - Added POSIX forward-slash (`'/'`) path matching alongside backslash
+      (`'\\'`) and eliminated `NULL` pointer relational comparisons.
+    - Ensured file pointer reset on `RingReader` re-initialization.
+
+  * Pipe Queue & Codec Loader Hardening (`src/pipe_queue.inc`, `src/lz4_loader.inc`):
+    - Fixed 100% CPU infinite spin loop in `pipe_writer_thread` when
+      `q->err != 0` and `q->eof == 0`.
+    - Added `NULL` checks for `CreateEventA` handles (`evNotEmpty`, `evNotFull`)
+      in `pipe_queue_start` to prevent memory leaks on initialization failure.
+    - Eliminated C11 strict Undefined Behavior (`UBSan`) when comparing
+      potentially `NULL` path separator pointers (`s1 > s2`) in `lz4_loader.inc`.
+
+  * Native Win32 Threading & `SRWLOCK` / `CONDITION_VARIABLE` Synchronization:
+    - Removed the static `libwinpthread` (`-lpthread`) dependency in favor of
+      native Win32 `CreateThread` / `WaitForMultipleObjects` and dynamically
+      resolved `SRWLOCK` + `CONDITION_VARIABLE` primitives with automatic
+      `CRITICAL_SECTION` fallback for Windows XP 32-bit (`_WIN32_WINNT 0x0501`).
+    - Gated condition broadcasts behind atomic `g_waiters > 0`, cutting Wine IPC
+      and kernel I/O syscalls by ~94% and bounding peak RAM to ~58 MB.
+
+  * Strict LZ4 / LZ4HC Codec Filtering & Extended XOR Diff Probing (`HINT_LZ4_DIFF`):
+    - Prevented LZMA blocks (`codec == 1`) from being passed to
+      `LZ4_decompress_safe`; non-LZ4 blocks pass through verbatim with their
+      low 6 codec bits cleared (`bh->flags &= ~0x3Fu`).
+    - Expanded `pre_worker` probing across `LZ4_compress_default`, prioritized
+      `LZ4_compress_HC` levels (`9, 12, 6, 3, 1..11`), and `LZ4_compress_fast`
+      (`2..16`), with sparse XOR residual fallback (`PreHeader::diff_table_offset`)
+      for mismatched `liblz4` builds.
+
+  * Single-Pass FNV-1a Hint Deduplication & Cross-Bundle Pipe Cache (`dedup_fast.inc`):
+    - Replaced the redundant full-file pre-scan pass (`ptab`) with a thread-safe
+      65,536-entry FNV-1a hint table (`fast_hint_lookup`) and open-addressing
+      64-bit FNV-1a block deduplication with byte-exact collision verification,
+      plus a 64 MB sliding block cache (`StreamCacheSlot`) for cross-bundle
+      deduplication in `PRES` streaming mode.
+    - Fixed `RingReader` file-pointer resynchronization (`file_pos = UINT64_MAX`)
+      after out-of-window reference and diff reads during `pre` and `rec`.
+
+  * Buffered Console Output & 250 ms UI Refresh Pacing:
+    - Configured a 64 KB `stdout` buffer (`setvbuf`) and throttled live progress
+      line flushes to 250 ms intervals (plus final block) to avoid per-token
+      console IPC overhead.
+
+
+[v2.0] - 2026-04-12
+--------------------------------------------------------------------------------
+  * Initial multithreaded Windows release with per-bundle HC level learning
+    (`learned_hc_level`), `LZ4_compress_default` + `LZ4_compress_HC` (`3..12`)
+    bit-exact probing, and `-ssd` / `-b` / `-s` batch pacing options.
+================================================================================
+
